@@ -2,6 +2,10 @@
 segment-anything-2/
 sam2/
 
+# PoinTr repo
+PoinTr/
+point-e/
+
 # Model checkpoints
 checkpoints/
 *.pth
