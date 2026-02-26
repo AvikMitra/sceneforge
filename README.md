@@ -31,8 +31,13 @@ Input Image
 ```bash
 git clone https://github.com/your-username/sceneforge
 cd sceneforge
-pip install -r requirements.txt
-python setup_models.py   # downloads SAM2, PoinTr, caches HuggingFace models
+
+# Core
+pip install torch torchvision transformers open3d opencv-python numpy matplotlib Pillow scipy tqdm gradio huggingface-hub timm einops
+
+# SAM2 from source
+git clone https://github.com/facebookresearch/segment-anything-2.git
+pip install -e segment-anything-2/
 ```
 
 Requires: Python 3.10+, CUDA GPU recommended (runs on CPU but slowly).
