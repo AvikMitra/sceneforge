@@ -85,10 +85,10 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
     clouds_completed = clouds
     if not skip_completion:
         t = time.time()
-        from modules.completion import load_pointr, complete_clouds
+        from modules.completion import load_pointe, complete_clouds
         print("\n[6/6] Point cloud completion...")
-        pointr, _ = load_pointr()
-        clouds_completed = complete_clouds(clouds, pointr, device)
+        pointe, device = load_pointe(device)
+        clouds_completed = complete_clouds(clouds, pointe, device, segments=segments)
         print(f"      → Done ({time.time()-t:.1f}s)")
 
     # Save point clouds

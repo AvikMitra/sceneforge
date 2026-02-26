@@ -1,123 +1,139 @@
 """
 Module 5: Point Cloud Completion
-Uses PoinTr to complete occluded geometry per object.
-Falls back to simple surface normals + mirroring if PoinTr unavailable.
+Uses Point-E (image-conditioned) to generate a completed point cloud
+from the cropped segment image. Falls back to surface reflection if unavailable.
+
+Install: git clone https://github.com/openai/point-e && pip install -e point-e
 """
 
 import numpy as np
 import torch
-from modules.depth import SegmentCloud
+from PIL import Image
 from typing import List
+from modules.depth import SegmentCloud
 
 
-def load_pointr(checkpoint="checkpoints/PoinTr_ShapeNet55.pth", device=None):
-    """
-    Load PoinTr model. If checkpoint not available, returns None
-    and the pipeline uses the fallback completer.
-    Clone PoinTr: https://github.com/yuxumin/PoinTr
-    """
+def load_pointe(device=None):
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     try:
-        import sys
-        sys.path.insert(0, "PoinTr")
-        from models.PoinTr import PoinTr
-        from utils.config import cfg_from_yaml_file
+        from point_e.models.download import load_checkpoint
+        from point_e.models.configs import MODEL_CONFIGS, model_from_config
+        from point_e.diffusion.configs import DIFFUSION_CONFIGS, diffusion_from_config
+        from point_e.diffusion.sampler import PointCloudSampler
 
-        cfg = cfg_from_yaml_file("PoinTr/cfgs/ShapeNet55_models/PoinTr.yaml")
-        model = PoinTr(cfg.model)
-        state = torch.load(checkpoint, map_location=device)
-        model.load_state_dict(state["model"])
-        model.to(device).eval()
-        print("PoinTr loaded.")
-        return model, device
+        print("Loading Point-E (image → point cloud)...")
+
+        base_model = model_from_config(MODEL_CONFIGS["base40M"], device)
+        base_model.eval()
+        base_diffusion = diffusion_from_config(DIFFUSION_CONFIGS["base40M"])
+        base_model.load_state_dict(load_checkpoint("base40M", device))
+
+        up_model = model_from_config(MODEL_CONFIGS["upsample"], device)
+        up_model.eval()
+        up_diffusion = diffusion_from_config(DIFFUSION_CONFIGS["upsample"])
+        up_model.load_state_dict(load_checkpoint("upsample", device))
+
+        sampler = PointCloudSampler(
+            device=device,
+            models=[base_model, up_model],
+            diffusions=[base_diffusion, up_diffusion],
+            num_points=[1024, 4096 - 1024],
+            aux_channels=["R", "G", "B"],
+            guidance_scale=[3.0, 3.0],
+            model_kwargs_key_filter=("images", ""),  # upsampler not image-conditioned
+        )
+
+        print("Point-E loaded.")
+        return sampler, device
+
     except Exception as e:
-        print(f"PoinTr not available ({e}). Using fallback completer.")
+        print(f"Point-E not available ({e}). Using fallback completer.")
         return None, device
 
 
-def normalise_cloud(points: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+def complete_with_pointe(crop_rgb: np.ndarray, sampler, original_pts: np.ndarray, original_cols: np.ndarray):
+    """
+    Runs Point-E image→cloud pipeline on the segment crop,
+    then scales the output back into scene coordinates.
+    """
+    pil = Image.fromarray(crop_rgb).resize((256, 256))
+
+    samples = None
+    for s in sampler.sample_batch_progressive(
+        batch_size=1,
+        model_kwargs=dict(images=[pil])
+    ):
+        samples = s
+
+    pc = sampler.output_to_point_clouds(samples)[0]
+    pts = pc.coords.T  # N x 3, normalised to ~unit sphere
+
+    # Rescale Point-E output into scene coordinate space
+    centroid = original_pts.mean(axis=0)
+    scale = np.max(np.linalg.norm(original_pts - centroid, axis=1)) + 1e-8
+    pts_world = pts * scale + centroid
+
+    cols = np.stack([
+        pc.channels["R"],
+        pc.channels["G"],
+        pc.channels["B"]
+    ], axis=1).clip(0, 1)
+
+    return pts_world, cols
+
+
+def complete_fallback(points: np.ndarray, colors: np.ndarray, n_output=4096):
     centroid = points.mean(axis=0)
     centered = points - centroid
-    scale = np.max(np.linalg.norm(centered, axis=1))
-    return centered / scale, centroid, scale
+    _, eigvecs = np.linalg.eigh(np.cov(centered.T))
+    normal = eigvecs[:, 0]
 
-
-def sample_points(points: np.ndarray, n: int) -> np.ndarray:
-    if len(points) >= n:
-        idx = np.random.choice(len(points), n, replace=False)
-    else:
-        idx = np.random.choice(len(points), n, replace=True)
-    return points[idx]
-
-
-def complete_with_pointr(points: np.ndarray, model, device: str, n_input=2048) -> np.ndarray:
-    norm_pts, centroid, scale = normalise_cloud(points)
-    sampled = sample_points(norm_pts, n_input)
-
-    tensor = torch.tensor(sampled, dtype=torch.float32).unsqueeze(0).to(device)
-    with torch.no_grad():
-        _, completed = model(tensor)
-
-    out = completed[0].cpu().numpy()
-    return out * scale + centroid
-
-
-def complete_fallback(points: np.ndarray, n_output=4096) -> np.ndarray:
-    """
-    Simple fallback: reflect the visible surface to estimate back face,
-    add Gaussian noise to simulate surface uncertainty.
-    Not as good as PoinTr but runs without any model weights.
-    """
-    centroid = points.mean(axis=0)
-
-    # Find principal axis via PCA
-    centered = points - centroid
-    cov = np.cov(centered.T)
-    eigvals, eigvecs = np.linalg.eigh(cov)
-    normal = eigvecs[:, 0]   # smallest variance = surface normal
-
-    # Reflect across the plane defined by the normal
     reflected = centered - 2 * np.outer(centered.dot(normal), normal)
     reflected += centroid
+    reflected += np.random.randn(*reflected.shape) * 0.015 * np.std(points)
 
-    # Add small noise to reflected points
-    noise = np.random.randn(*reflected.shape) * 0.02 * np.std(points)
-    reflected += noise
+    combined_pts = np.vstack([points, reflected])
+    combined_cols = np.vstack([colors, colors])
 
-    combined = np.vstack([points, reflected])
-    return sample_points(combined, n_output)
+    if len(combined_pts) > n_output:
+        idx = np.random.choice(len(combined_pts), n_output, replace=False)
+        return combined_pts[idx], combined_cols[idx]
+
+    return combined_pts, combined_cols
 
 
 def complete_clouds(
     clouds: List[SegmentCloud],
-    pointr_model=None,
-    device: str = "cpu"
+    pointe_sampler=None,
+    device: str = "cpu",
+    segments=None       # original Segment objects for crop images
 ) -> List[SegmentCloud]:
+    seg_map = {s.id: s for s in segments} if segments else {}
     completed = []
+
     for cloud in clouds:
         if len(cloud.points) < 50:
             completed.append(cloud)
             continue
 
-        if pointr_model is not None:
-            try:
-                new_pts = complete_with_pointr(cloud.points, pointr_model, device)
-            except Exception as e:
-                print(f"PoinTr failed on segment {cloud.id}: {e}. Using fallback.")
-                new_pts = complete_fallback(cloud.points)
-        else:
-            new_pts = complete_fallback(cloud.points)
-
-        # Extend colors for new points by nearest-neighbour from original
-        from scipy.spatial import KDTree
-        tree = KDTree(cloud.points)
-        _, idx = tree.query(new_pts)
-        new_colors = cloud.colors[idx % len(cloud.colors)]
+        try:
+            if pointe_sampler is not None and cloud.id in seg_map:
+                new_pts, new_cols = complete_with_pointe(
+                    seg_map[cloud.id].crop,
+                    pointe_sampler,
+                    cloud.points,
+                    cloud.colors
+                )
+            else:
+                new_pts, new_cols = complete_fallback(cloud.points, cloud.colors)
+        except Exception as e:
+            print(f"Completion failed on segment {cloud.id} ({e}), using fallback.")
+            new_pts, new_cols = complete_fallback(cloud.points, cloud.colors)
 
         completed.append(SegmentCloud(
             id=cloud.id,
             points=new_pts,
-            colors=new_colors,
+            colors=new_cols,
             label=cloud.label,
             confidence=cloud.confidence
         ))
