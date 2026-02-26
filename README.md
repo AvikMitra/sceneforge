@@ -38,6 +38,10 @@ pip install torch torchvision transformers open3d opencv-python numpy matplotlib
 # SAM2 from source
 git clone https://github.com/facebookresearch/segment-anything-2.git
 pip install -e segment-anything-2/
+
+mkdir -p checkpoints
+curl -L -o checkpoints/sam2_hiera_large.pt \
+  https://dl.fbaipublicfiles.com/segment_anything_2/072824/sam2_hiera_large.pt
 ```
 
 Requires: Python 3.10+, CUDA GPU recommended (runs on CPU but slowly).
