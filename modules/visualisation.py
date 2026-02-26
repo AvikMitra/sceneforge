@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import cv2
 from modules.depth import SegmentCloud
-from typing import List
+from typing import List, Optional
 
 
 LABEL_COLORS = {
@@ -114,6 +114,76 @@ def render_comparison_figure(
         plt.savefig(save_path, dpi=150, bbox_inches='tight', facecolor='#0f0f18')
         print(f"Figure saved → {save_path}")
     plt.show()
+
+
+def render_plotly_cloud(
+    clouds: List[SegmentCloud],
+    labels: Optional[dict] = None,
+    max_pts_per_segment: int = 3000,
+):
+    """Return a Plotly Figure with one scatter3d trace per segment."""
+    import plotly.graph_objects as go
+
+    labels = labels or {}
+    fig = go.Figure()
+
+    # Build a stable colour palette for segments without a LABEL_COLORS entry
+    palette = [
+        "#e05a5a", "#5ab4e0", "#5ae07a", "#e0c45a", "#c45ae0",
+        "#5ae0d4", "#e07a5a", "#8ae05a", "#5a8ae0", "#e0a05a",
+    ]
+
+    for i, cloud in enumerate(clouds):
+        pts = cloud.points
+        if len(pts) == 0:
+            continue
+        if len(pts) > max_pts_per_segment:
+            idx = np.random.choice(len(pts), max_pts_per_segment, replace=False)
+            pts = pts[idx]
+            cols = cloud.colors[idx]
+        else:
+            cols = cloud.colors
+
+        label = labels.get(cloud.id, cloud.label or f"obj_{cloud.id}")
+        lc = LABEL_COLORS.get(label, None)
+        if lc:
+            color = f"rgb({int(lc[0]*255)},{int(lc[1]*255)},{int(lc[2]*255)})"
+        else:
+            color = palette[i % len(palette)]
+
+        fig.add_trace(go.Scatter3d(
+            x=pts[:, 0],
+            y=pts[:, 2],     # depth forward
+            z=-pts[:, 1],    # flip Y for "up"
+            mode="markers",
+            marker=dict(size=1.5, color=color, opacity=0.7),
+            name=f"#{cloud.id} {label}",
+            hovertemplate=f"<b>{label}</b><extra></extra>",
+        ))
+
+    fig.update_layout(
+        scene=dict(
+            xaxis_title="X",
+            yaxis_title="Depth (Z)",
+            zaxis_title="Y (up)",
+            bgcolor="#0d0d1a",
+            xaxis=dict(showbackground=False, color="#888"),
+            yaxis=dict(showbackground=False, color="#888"),
+            zaxis=dict(showbackground=False, color="#888"),
+        ),
+        paper_bgcolor="#0d0d1a",
+        plot_bgcolor="#0d0d1a",
+        font_color="#ccccdd",
+        margin=dict(l=0, r=0, t=30, b=0),
+        legend=dict(
+            bgcolor="rgba(20,20,40,0.8)",
+            bordercolor="#444",
+            borderwidth=1,
+            font=dict(size=11),
+        ),
+        title=dict(text="3D Scene — rotate / zoom / pan", font=dict(size=14)),
+    )
+    return fig
 
 
 def plot_cloud_3d(ax, clouds, title, labels):

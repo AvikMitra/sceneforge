@@ -3,12 +3,35 @@ SceneForge — Gradio Demo
 Run: python app.py
 """
 
+import os
+
+# Must happen before any HuggingFace / httpx imports.
+# Conda on Windows sets SSL_CERT_FILE to a deleted cert bundle, which breaks httpx.
+os.environ.pop("SSL_CERT_FILE", None)
+os.environ.pop("REQUESTS_CA_BUNDLE", None)
+
+# Redirect HuggingFace cache to the project drive so the system C: drive isn't filled.
+from pathlib import Path
+_hf_cache = Path(__file__).parent / ".cache" / "huggingface"
+_hf_cache.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("HF_HOME", str(_hf_cache))
+
 import gradio as gr
 import numpy as np
 import cv2
-import os
 import tempfile
-from pathlib import Path
+
+
+MAX_SIDE = 1024   # cap input image resolution to keep VRAM under control
+
+
+def _resize_if_needed(image_rgb: np.ndarray) -> np.ndarray:
+    h, w = image_rgb.shape[:2]
+    if max(h, w) <= MAX_SIDE:
+        return image_rgb
+    scale = MAX_SIDE / max(h, w)
+    new_w, new_h = int(w * scale), int(h * scale)
+    return cv2.resize(image_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
 # Lazy-load models so they're only loaded once
@@ -34,7 +57,8 @@ def get_models():
 def process(image: np.ndarray, run_completion: bool, geo_weight: float):
     m = get_models()
 
-    image_rgb = image[:, :, :3]   # drop alpha if present
+    image_rgb = image[:, :, :3]          # drop alpha if present
+    image_rgb = _resize_if_needed(image_rgb)
 
     # Segment
     from modules.segmentation import segment_image, visualise_segments
@@ -66,10 +90,13 @@ def process(image: np.ndarray, run_completion: bool, geo_weight: float):
         clouds_out = complete_clouds(clouds, m.get("pointr"), m["device"])
 
     # Save PLY
-    from modules.visualisation import save_cloud
+    from modules.visualisation import save_cloud, render_plotly_cloud
     tmp = tempfile.mkdtemp()
     ply_path = os.path.join(tmp, "scene_completed.ply")
     save_cloud(clouds_out, ply_path)
+
+    # Interactive 3D figure
+    plotly_fig = render_plotly_cloud(clouds_out, labels=label_map)
 
     # Build label summary
     summary = "**Scene Objects Detected:**\n\n"
@@ -80,7 +107,7 @@ def process(image: np.ndarray, run_completion: bool, geo_weight: float):
     ambiguous_count = sum(1 for r in resolved if r.ambiguous)
     summary += f"\n*{len(resolved)} objects • {ambiguous_count} resolved by geometry*"
 
-    return seg_overlay, depth_vis_rgb, summary, ply_path
+    return seg_overlay, depth_vis_rgb, plotly_fig, summary, ply_path
 
 
 with gr.Blocks(
@@ -90,7 +117,7 @@ with gr.Blocks(
         neutral_hue="slate"
     ),
     css="""
-    .gradio-container { max-width: 1200px; margin: auto; }
+    .gradio-container { max-width: 1300px; margin: auto; }
     h1 { text-align: center; }
     """
 ) as demo:
@@ -114,13 +141,14 @@ with gr.Blocks(
             with gr.Row():
                 seg_out = gr.Image(label="SAM2 Segments")
                 depth_out = gr.Image(label="Depth Map")
+            viewer_out = gr.Plot(label="3D Point Cloud (rotate / zoom / pan)")
             labels_out = gr.Markdown(label="Detected Objects")
             ply_out = gr.File(label="Download Point Cloud (.ply)")
 
     run_btn.click(
         process,
         inputs=[img_input, run_completion, geo_weight],
-        outputs=[seg_out, depth_out, labels_out, ply_out]
+        outputs=[seg_out, depth_out, viewer_out, labels_out, ply_out]
     )
 
     gr.Examples(

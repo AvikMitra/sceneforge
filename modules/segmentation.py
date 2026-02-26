@@ -21,11 +21,20 @@ class Segment:
 
 
 def load_sam(checkpoint="checkpoints/sam2_hiera_large.pt", device=None):
+    import os
     from sam2.build_sam import build_sam2
     from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
 
+    if not os.path.exists(checkpoint):
+        raise FileNotFoundError(
+            f"SAM2 checkpoint not found: {checkpoint}\n"
+            "Run: python setup_models.py   to download it."
+        )
+
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    model = build_sam2("sam2_hiera_l.yaml", checkpoint, device=device)
+    # The wrapper sam2_hiera_l.yaml is a single-line path reference, not a real
+    # Hydra config. Pass the actual config so Hydra resolves it correctly.
+    model = build_sam2("configs/sam2/sam2_hiera_l.yaml", checkpoint, device=device)
     generator = SAM2AutomaticMaskGenerator(
         model,
         points_per_side=32,

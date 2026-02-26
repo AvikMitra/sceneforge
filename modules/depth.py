@@ -22,6 +22,14 @@ class SegmentCloud:
 
 
 def load_depth_model(device=None):
+    import os
+    # SAM2/Hydra initialisation can re-introduce SSL_CERT_FILE pointing to a
+    # non-existent conda cert bundle, which breaks httpx inside transformers.
+    # Remove it right before any HuggingFace network call so the system SSL
+    # store is used instead.
+    os.environ.pop("SSL_CERT_FILE", None)
+    os.environ.pop("REQUESTS_CA_BUNDLE", None)
+
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     from transformers import pipeline

@@ -14,6 +14,15 @@ import numpy as np
 import cv2
 from pathlib import Path
 
+# Remove broken SSL cert path that conda sets on Windows
+os.environ.pop("SSL_CERT_FILE", None)
+os.environ.pop("REQUESTS_CA_BUNDLE", None)
+
+# Redirect HuggingFace cache to D: drive
+_hf_cache = Path(__file__).parent / ".cache" / "huggingface"
+_hf_cache.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("HF_HOME", str(_hf_cache))
+
 
 def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bool):
     os.makedirs(output_dir, exist_ok=True)
