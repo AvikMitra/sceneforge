@@ -42,6 +42,11 @@ pip install -e segment-anything-2/
 mkdir -p checkpoints
 curl -L -o checkpoints/sam2_hiera_large.pt \
   https://dl.fbaipublicfiles.com/segment_anything_2/072824/sam2_hiera_large.pt
+
+
+git clone https://github.com/openai/point-e.git
+cd point-e
+pip install -e .
 ```
 
 Requires: Python 3.10+, CUDA GPU recommended (runs on CPU but slowly).

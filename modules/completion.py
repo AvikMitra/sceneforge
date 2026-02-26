@@ -1,11 +1,12 @@
 """
 Module 5: Point Cloud Completion
-Uses Point-E (image-conditioned) to generate a completed point cloud
-from the cropped segment image. Falls back to surface reflection if unavailable.
+Uses Point-E (image-conditioned, open source, runs locally) to complete
+per-object point clouds. Falls back to surface reflection if unavailable.
 
 Install: git clone https://github.com/openai/point-e && pip install -e point-e
 """
 
+import time
 import numpy as np
 import torch
 from PIL import Image
@@ -40,7 +41,7 @@ def load_pointe(device=None):
             num_points=[1024, 4096 - 1024],
             aux_channels=["R", "G", "B"],
             guidance_scale=[3.0, 3.0],
-            model_kwargs_key_filter=("images", ""),  # upsampler not image-conditioned
+            model_kwargs_key_filter=("images", ""),
         )
 
         print("Point-E loaded.")
@@ -52,10 +53,6 @@ def load_pointe(device=None):
 
 
 def complete_with_pointe(crop_rgb: np.ndarray, sampler, original_pts: np.ndarray, original_cols: np.ndarray):
-    """
-    Runs Point-E image→cloud pipeline on the segment crop,
-    then scales the output back into scene coordinates.
-    """
     pil = Image.fromarray(crop_rgb).resize((256, 256))
 
     samples = None
@@ -66,9 +63,8 @@ def complete_with_pointe(crop_rgb: np.ndarray, sampler, original_pts: np.ndarray
         samples = s
 
     pc = sampler.output_to_point_clouds(samples)[0]
-    pts = pc.coords.T  # N x 3, normalised to ~unit sphere
+    pts = pc.coords.T   # N x 3, normalised
 
-    # Rescale Point-E output into scene coordinate space
     centroid = original_pts.mean(axis=0)
     scale = np.max(np.linalg.norm(original_pts - centroid, axis=1)) + 1e-8
     pts_world = pts * scale + centroid
@@ -106,28 +102,38 @@ def complete_clouds(
     clouds: List[SegmentCloud],
     pointe_sampler=None,
     device: str = "cpu",
-    segments=None       # original Segment objects for crop images
+    segments=None
 ) -> List[SegmentCloud]:
     seg_map = {s.id: s for s in segments} if segments else {}
     completed = []
+    total = len(clouds)
 
-    for cloud in clouds:
+    for i, cloud in enumerate(clouds):
+        label = cloud.label or f"seg_{cloud.id}"
+        prefix = f"  [{i+1}/{total}] #{cloud.id} {label:<18}"
+
         if len(cloud.points) < 50:
+            print(f"{prefix} skipped (too small)")
             completed.append(cloud)
             continue
 
+        t = time.time()
         try:
             if pointe_sampler is not None and cloud.id in seg_map:
+                print(f"{prefix} running Point-E...", end="", flush=True)
                 new_pts, new_cols = complete_with_pointe(
                     seg_map[cloud.id].crop,
                     pointe_sampler,
                     cloud.points,
                     cloud.colors
                 )
+                print(f" done ({time.time()-t:.0f}s) → {len(new_pts)} pts")
             else:
+                print(f"{prefix} fallback...", end="", flush=True)
                 new_pts, new_cols = complete_fallback(cloud.points, cloud.colors)
+                print(f" done ({time.time()-t:.1f}s)")
         except Exception as e:
-            print(f"Completion failed on segment {cloud.id} ({e}), using fallback.")
+            print(f" failed ({e}), using fallback")
             new_pts, new_cols = complete_fallback(cloud.points, cloud.colors)
 
         completed.append(SegmentCloud(

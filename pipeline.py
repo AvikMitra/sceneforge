@@ -3,8 +3,9 @@ SceneForge — Main Pipeline
 Single 2D image → Segmented + Labelled + Completed 3D Scene
 
 Usage:
-  python pipeline.py --image data/input/scene.jpg --output data/output/
+  python pipeline.py --image data/input/scene.jpg
   python pipeline.py --image data/input/scene.jpg --no-completion --interactive
+  python pipeline.py --image data/input/scene.jpg --max-complete 5
 """
 
 import argparse
@@ -15,7 +16,7 @@ import cv2
 from pathlib import Path
 
 
-def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bool):
+def run(image_path, output_dir, interactive, skip_completion, max_complete):
     os.makedirs(output_dir, exist_ok=True)
     stem = Path(image_path).stem
 
@@ -64,7 +65,6 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
     print("[5/6] Geometric disambiguation...")
     resolved = disambiguate_all(label_results, clouds)
 
-    # Apply labels to clouds
     label_map = {r.segment_id: r.label for r in resolved}
     conf_map  = {r.segment_id: r.confidence for r in resolved}
     for cloud in clouds:
@@ -72,7 +72,6 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
         cloud.confidence = conf_map.get(cloud.id, 0.0)
     print(f"      → {ambiguous} labels refined by geometry ({time.time()-t:.1f}s)")
 
-    # Print scene summary
     print("\n── Scene Summary ────────────────────────────────")
     for r in resolved:
         flag = "✓" if not r.ambiguous else "△"
@@ -81,22 +80,37 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
         note = f"  [geo: {clip_was.label} → {r.label}]" if changed else ""
         print(f"  {flag} #{r.segment_id:02d} {r.label:<20} conf={r.confidence:.2f}{note}")
 
-    # Completion
+    # Completion — only on high-confidence, large segments
     clouds_completed = clouds
     if not skip_completion:
         t = time.time()
         from modules.completion import load_pointe, complete_clouds
-        print("\n[6/6] Point cloud completion...")
+        print(f"\n[6/6] Point cloud completion (top {max_complete} segments)...")
+
+        # Rank by confidence × size — rewards segments that are both certain and substantial
+        priority = sorted(
+            clouds,
+            key=lambda c: conf_map.get(c.id, 0.0) * len(c.points),
+            reverse=True
+        )[:max_complete]
+
+        confs = [conf_map.get(c.id, 0.0) for c in priority]
+        print(f"      → Selected segments: {[c.id for c in priority]}")
+        print(f"      → Confidence range: {min(confs):.2f} – {max(confs):.2f}")
+
         pointe, device = load_pointe(device)
-        clouds_completed = complete_clouds(clouds, pointe, device, segments=segments)
+        completed = complete_clouds(priority, pointe, device, segments=segments)
+        completed_map = {c.id: c for c in completed}
+
+        # Merge completed back — everything else stays as partial cloud
+        clouds_completed = [completed_map.get(c.id, c) for c in clouds]
         print(f"      → Done ({time.time()-t:.1f}s)")
 
-    # Save point clouds
+    # Save
     from modules.visualisation import save_cloud
     save_cloud(clouds, f"{output_dir}/{stem}_partial.ply")
     save_cloud(clouds_completed, f"{output_dir}/{stem}_completed.ply")
 
-    # Render figure
     from modules.visualisation import render_comparison_figure
     render_comparison_figure(
         image_rgb, depth_vis, seg_overlay,
@@ -104,7 +118,6 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
         save_path=f"{output_dir}/{stem}_result.png"
     )
 
-    # Interactive 3D viewer
     if interactive:
         from modules.visualisation import visualise_interactive
         print("\nOpening interactive 3D viewer (close window to exit)...")
@@ -116,10 +129,12 @@ def run(image_path: str, output_dir: str, interactive: bool, skip_completion: bo
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SceneForge — 3D Scene Reconstruction")
-    parser.add_argument("--image", required=True, help="Path to input image")
-    parser.add_argument("--output", default="data/output", help="Output directory")
-    parser.add_argument("--interactive", action="store_true", help="Open 3D viewer")
-    parser.add_argument("--no-completion", action="store_true", help="Skip point cloud completion")
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--output", default="data/output")
+    parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--no-completion", action="store_true")
+    parser.add_argument("--max-complete", type=int, default=5,
+                        help="Max segments to run Point-E on (default: 5)")
     args = parser.parse_args()
 
-    run(args.image, args.output, args.interactive, args.no_completion)
+    run(args.image, args.output, args.interactive, args.no_completion, args.max_complete)
