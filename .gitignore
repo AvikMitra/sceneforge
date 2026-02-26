@@ -1,0 +1,46 @@
+# SAM2 repo
+segment-anything-2/
+sam2/
+
+# Model checkpoints
+checkpoints/
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.safetensors
+
+# Data
+data/input/
+data/output/
+results/
+*.ply
+*.pcd
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+env/
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+notebooks/*.ipynb
+
+# HuggingFace cache
+.cache/
+
+# MacOS
+.DS_Store
+
+# Builds
+dist/
+build/
+*.egg-info/
+
+# IDEs
+.vscode/
+.idea/
