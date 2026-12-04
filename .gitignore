@@ -48,3 +48,8 @@ build/
 # IDEs
 .vscode/
 .idea/
+.DS_Store
+__pycache__/
+checkpoints/
+point-e/
+segment-anything-2/

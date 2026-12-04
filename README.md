@@ -1,127 +1,105 @@
 # SceneForge
 
-**Semantic and Geometric 3D Scene Reconstruction from a Single 2D Frame**
+Semantic and geometric 3D scene reconstruction from a single 2D image.
 
-Single image in → labelled, completed 3D point cloud out.
-
-No training. No multi-view setup. Just one photo and four foundational models working together.
-
----
+SceneForge takes one photograph and produces a 3D point cloud in which each object is segmented, labelled and completed. No training and no second viewpoint are needed: the pipeline combines 4 pretrained models.
 
 ## Pipeline
 
 ```
-Input Image
-    │
-    ├─► SAM2                  → Per-object segmentation masks
-    ├─► Depth Anything v2     → Metric per-pixel depth map
-    │       └──────────────── → Back-project to 3D point cloud (one cloud per segment)
-    ├─► CLIP ViT-L/14         → Semantic label + confidence per segment
-    ├─► Geometric Disambig.   → Resolves low-confidence CLIP labels using spatial priors
-    └─► PoinTr                → Completes occluded geometry per object
-            └──────────────── → Final labelled 3D scene
+Input image
+    |
+    |-- SAM2                     per-object segmentation masks
+    |-- Depth Anything v2        metric depth for every pixel
+    |       '-- back-projection  one 3D point cloud per segment
+    |-- CLIP ViT-L/14            label and confidence for each segment
+    |-- Geometric disambiguation resolves low-confidence CLIP labels
+    '-- Point-E                  completes the hidden geometry of each object
+            '-- labelled 3D scene
 ```
 
-**The novel contribution:** When CLIP is uncertain between two labels, geometric features (height in scene, planarity, depth variance, relative size) act as a prior to resolve the ambiguity — no extra training required.
-
----
+When CLIP gives low confidence between 2 labels for a segment, the disambiguation step chooses between them using the segment's geometry: its height in the scene, its planarity, its depth variance and its size relative to the other segments. This step needs no extra training. Where Point-E is not installed, a simpler fallback completer is used.
 
 ## Setup
 
+Python 3.10 or later is required. A CUDA GPU is recommended; the pipeline runs on a CPU, but slowly.
+
 ```bash
-git clone https://github.com/your-username/sceneforge
+git clone https://github.com/AvikMitra/sceneforge
 cd sceneforge
 
-# Core
 pip install torch torchvision transformers open3d opencv-python numpy matplotlib Pillow scipy tqdm gradio huggingface-hub timm einops
 
-# SAM2 from source
+# SAM2, installed from source
 git clone https://github.com/facebookresearch/segment-anything-2.git
 pip install -e segment-anything-2/
 
-mkdir -p checkpoints
-curl -L -o checkpoints/sam2_hiera_large.pt \
-  https://dl.fbaipublicfiles.com/segment_anything_2/072824/sam2_hiera_large.pt
-
-
+# Point-E, installed from source
 git clone https://github.com/openai/point-e.git
-cd point-e
-pip install -e .
+pip install -e point-e/
+
+# Downloads the SAM2 checkpoint (about 900 MB) and caches Depth Anything v2 and CLIP
+python setup_models.py
 ```
-
-Requires: Python 3.10+, CUDA GPU recommended (runs on CPU but slowly).
-
----
 
 ## Usage
 
-**Single image:**
+Run the pipeline on one image:
+
 ```bash
 python pipeline.py --image data/input/scene.jpg --interactive
 ```
 
-**Gradio demo:**
+Start the Gradio demo, which opens at http://localhost:7860:
+
 ```bash
 python app.py
-# Opens at http://localhost:7860 with a public share link
 ```
 
-**Evaluate on a test set:**
+Evaluate the labelling on a set of test images:
+
 ```bash
 python evaluate.py --input data/test/ --labels data/test/labels.json
 ```
 
----
-
 ## Outputs
 
-| File | Description |
+| File | Contents |
 |---|---|
 | `*_segments.jpg` | SAM2 segmentation overlay |
-| `*_depth.jpg` | Depth map (Plasma colormap) |
-| `*_result.png` | Full pipeline comparison figure |
-| `*_partial.ply` | Raw lifted point cloud |
-| `*_completed.ply` | Geometry-completed point cloud |
+| `*_depth.jpg` | Depth map |
+| `*_result.png` | Figure comparing the stages of the pipeline |
+| `*_partial.ply` | Point cloud lifted from the depth map |
+| `*_completed.ply` | Point cloud after completion |
 
-Open `.ply` files in [MeshLab](https://www.meshlab.net/) or [CloudCompare](https://www.cloudcompare.org/).
+The `.ply` files open in [MeshLab](https://www.meshlab.net/) or [CloudCompare](https://www.cloudcompare.org/).
 
----
-
-## Results
-
-| Method | Labelling Accuracy | Ambiguous Segments Resolved |
-|---|---|---|
-| CLIP only | baseline | — |
-| CLIP + Geometric Prior (ours) | +X.X% | XX% |
-
-*Numbers from evaluation on XX test scenes. Run `evaluate.py` to reproduce.*
-
----
-
-## Stack
+## Models
 
 | Model | Role | Source |
 |---|---|---|
 | SAM2 Hiera-L | Segmentation | Meta AI |
-| Depth Anything v2 Metric | Depth estimation | HuggingFace |
+| Depth Anything v2 (metric) | Depth estimation | Hugging Face |
 | CLIP ViT-L/14 | Semantic labelling | OpenAI |
-| PoinTr | Point cloud completion | NeurIPS 2021 |
+| Point-E | Point cloud completion | OpenAI |
 
----
-
-## Project Structure
+## Project structure
 
 ```
 sceneforge/
   modules/
-    segmentation.py     # SAM2 wrapper
-    depth.py            # Depth Anything + point cloud lifting
-    labelling.py        # CLIP semantic labelling
-    disambiguation.py   # Geometric prior disambiguation (novel)
-    completion.py       # PoinTr / fallback completion
-    visualisation.py    # Open3D + matplotlib rendering
-  pipeline.py           # CLI orchestrator
-  app.py                # Gradio demo
-  evaluate.py           # Evaluation + metrics
-  setup_models.py       # Model download script
+    segmentation.py     SAM2 wrapper
+    depth.py            Depth Anything v2 and point cloud lifting
+    labelling.py        CLIP labelling
+    disambiguation.py   geometric disambiguation of uncertain labels
+    completion.py       Point-E completion, with a fallback
+    visualisation.py    Open3D and matplotlib rendering
+  pipeline.py           command-line entry point
+  app.py                Gradio demo
+  evaluate.py           evaluation and metrics
+  setup_models.py       model downloads
 ```
+
+## Contributors
+
+Avik Mitra and Jeffrin.
